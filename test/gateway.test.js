@@ -194,7 +194,11 @@ test('live adapter requires the bank operation, exact amount and currency in the
   const driver = bankKaspi({
     KASPI_PROFILE_ID: '18', KASPI_ORGANIZATION_ID: '22', KASPI_EMPLOYEE_ID: '31',
     KASPI_POS_LATITUDE: '43', KASPI_POS_LONGITUDE: '76'
-  }, async url => {
+  }, async (url, options) => {
+    if (url.endsWith('/operations/details')) {
+      assert.deepEqual(JSON.parse(options.body), { Id: 57, OperationMethod: 0 });
+      return Response.json({ StatusCode: -99000001 });
+    }
     requests++;
     assert.match(url, /qrOperationId=57$/);
     return Response.json({ StatusCode: 0, Data: answer });
@@ -238,7 +242,7 @@ test('an unexpected QR hostname holds the operation without publishing a link', 
   assert.equal(attempt.qr_url, null);
 });
 
-test('the live pilot permits one 200 KZT attempt and never creates a second after closure', async t => {
+test('the live pilot permits one order at 200 KZT and one replacement after verified closure', async t => {
   const settings = { ...config, environment: 'live', dbPath: ':memory:', pilot: true };
   const ledger = openLedger(settings);
   t.after(() => ledger.close());
@@ -255,6 +259,51 @@ test('the live pilot permits one 200 KZT attempt and never creates a second afte
   ledger.run("UPDATE mock_operations SET status = 'Expired'");
   time += 5001;
   assert.equal((await gateway.reconcile(gateway.attempt(firstId))).state, 'closed');
+  await assert.rejects(gateway.create(randomUUID(), { ...request, orderId: randomUUID() }), { status: 409, message: 'pilot_limit' });
+  const replacement = await gateway.create(randomUUID(), request);
+  assert.equal(replacement.state, 'pending');
+  assert.notEqual(replacement.operation_id, first.operation_id);
   await assert.rejects(gateway.create(randomUUID(), request), { status: 409, message: 'pilot_limit' });
-  assert.equal(ledger.get('SELECT count(*) AS count FROM mock_operations').count, 1);
+  assert.equal(ledger.get('SELECT count(*) AS count FROM mock_operations').count, 2);
+});
+
+test('cashier QR responses may use Id and omit amount until settlement details are available', async () => {
+  const { bankKaspi } = await import('../src/bank-kaspi.js');
+  const session = { tokenSN: 'synthetic-token', secret: Buffer.from('s').toString('base64'),
+    isCashier: true, profileId: 18, organizationId: 22, empId: 31 };
+  const checkout = { QrOperationId: 57, QrToken: 'https://qr.kaspi.kz/test-qr', ExpireDate: '2026-12-01T12:00:00+05:00' };
+  let createResult = checkout;
+  let status = { Id: 57, Status: 'QrTokenCreated' };
+  let details = { Id: 57, Amount: '200,00 ₸' };
+  let detailsCalls = 0;
+  const driver = bankKaspi({
+    KASPI_PROFILE_ID: '18', KASPI_ORGANIZATION_ID: '22', KASPI_EMPLOYEE_ID: '31',
+    KASPI_POS_LATITUDE: '43', KASPI_POS_LONGITUDE: '76'
+  }, async (url, options) => {
+    if (url.endsWith('/qr-token/create')) {
+      assert.equal(JSON.parse(options.body).PaymentAmount, 200);
+      return Response.json({ StatusCode: 0, Data: createResult });
+    }
+    if (url.endsWith('/operations/details')) {
+      detailsCalls++;
+      assert.deepEqual(JSON.parse(options.body), { Id: 57, OperationMethod: 0 });
+      return Response.json({ StatusCode: 0, Data: details });
+    }
+    assert.match(url, /qrOperationId=57$/);
+    return Response.json({ StatusCode: 0, Data: status });
+  });
+  const row = { operation_id: '57', amount: 200 };
+  assert.equal((await driver.create(row, session)).verified, true);
+  createResult = { ...checkout, Amount: 201 };
+  assert.deepEqual(await driver.create(row, session), { operation: 57, reason: 'amount_mismatch' });
+  assert.deepEqual(await driver.status(row, session), { status: 'QrTokenCreated', verified: true });
+  status = { Id: 57, Status: 'QrTokenDiscarded' };
+  assert.deepEqual(await driver.status(row, session), { status: 'QrTokenDiscarded', verified: true });
+  assert.equal(detailsCalls, 0);
+  status = { Id: 57, Status: 'Processed' };
+  assert.deepEqual(await driver.status(row, session), { status: 'Processed', verified: true });
+  details = { Id: 58, Amount: '200 ₸' };
+  assert.equal((await driver.status(row, session)).reason, 'operation_mismatch');
+  details = { Id: 57, Amount: 200 };
+  assert.equal((await driver.status(row, session)).reason, 'currency_unverified');
 });

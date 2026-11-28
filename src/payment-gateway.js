@@ -83,8 +83,12 @@ export function createGateway(ledger, driver, config, { now = Date.now, fetcher 
         if (existing.order_id !== input.orderId || existing.amount !== input.amount) throw new GatewayError(409, 'attempt_conflict');
         return { row: existing, fresh: false };
       }
-      if (config.pilot && (input.amount !== 200 || ledger.get('SELECT 1 FROM attempts LIMIT 1'))) {
-        throw new GatewayError(409, 'pilot_limit');
+      if (config.pilot) {
+        const pilot = ledger.get(`SELECT COUNT(*) AS total, MIN(order_id) AS order_id,
+          COUNT(*) FILTER (WHERE state <> 'closed' OR operation_id IS NULL) AS unsettled FROM attempts`);
+        if (input.amount !== 200 || pilot.total >= 2 || pilot.total && (pilot.order_id !== input.orderId || pilot.unsettled)) {
+          throw new GatewayError(409, 'pilot_limit');
+        }
       }
       if (ledger.get(`SELECT 1 FROM attempts WHERE environment = ? AND order_id = ?
         AND state IN ('creating', 'pending', 'review', 'paid')`, config.environment, input.orderId)) {
