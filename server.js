@@ -1,30 +1,27 @@
-import express from 'express';
-import path from 'path';
-import { PORT, ROOT_DIR } from './src/config.js';
-import authRoutes from './src/routes/auth.js';
-import invoiceRoutes from './src/routes/invoice.js';
-import qrRoutes from './src/routes/qr.js';
-import historyRoutes from './src/routes/history.js';
-import refundRoutes from './src/routes/refund.js';
-import sessionRoutes from './src/routes/session.js';
-import { startPolling } from './src/polling.js';
-import 'dotenv/config';
+import { loadGatewayConfig } from './src/gateway-config.js';
+import { openLedger } from './src/gateway-store.js';
+import { createGateway } from './src/payment-gateway.js';
+import { createGatewayServer } from './src/gateway-http.js';
+import { mockKaspi } from './src/mock-kaspi.js';
 
-const app = express();
+process.umask(0o077);
+const config = loadGatewayConfig();
+const ledger = openLedger(config);
+const driver = config.mode === 'mock' ? mockKaspi(ledger) : (await import('./src/bank-kaspi.js')).bankKaspi();
+const gateway = createGateway(ledger, driver, config);
+const server = createGatewayServer(gateway, config);
 
-app.use(express.json());
-app.use(express.static(path.join(ROOT_DIR, 'public')));
+async function tick() {
+  try {
+    await gateway.tick();
+  } catch (error) {
+    console.error('gateway_worker_error', error.code ?? error.name);
+  } finally {
+    setTimeout(tick, 2000).unref();
+  }
+}
 
-app.get('/health', (req, res) => res.json({ status: 'ok' }));
-
-app.use('/api/auth', authRoutes);
-app.use('/api/invoice', invoiceRoutes);
-app.use('/api/qr', qrRoutes);
-app.use('/api/history', historyRoutes);
-app.use('/api/refund', refundRoutes);
-app.use('/api/session', sessionRoutes);
-
-app.listen(PORT, () => {
-  console.log(`\n  🟢 Kaspi Pay App running at http://localhost:${PORT}\n`);
-  startPolling();
+server.listen(config.port, '127.0.0.1', () => {
+  console.info('gateway_listening', config.port);
+  void tick();
 });

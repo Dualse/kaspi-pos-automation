@@ -1,21 +1,6 @@
 # Project Guidelines
 
-## Build & Configuration
-
-- **Node.js ≥ 20.6** required (ES modules via `"type": "module"`).
-- Create `.env` with `TOKEN_SECRET_KEY` (64-char hex, 32 bytes) before first run — see `.env.example`.
-- On first `npm start`, `keypair.json` and `device.json` are auto-generated (gitignored).
-- Regenerate via `npm run regen:keypair` / `npm run regen:device` (invalidates sessions).
-
-## Architecture
-
-- **Entry point**: `server.js` — Express, routes under `/api/*`, static `public/`.
-- **Source**: `src/config.js`, `src/crypto.js`, `src/helpers.js`, `src/session.js`.
-- **Routes**: `src/routes/{auth,invoice,qr,history,refund}.js`.
-- **Stateless after auth** — temp in-memory `Map` only during 3-step SMS flow; after that, session data lives on the client side (encrypted headers).
-
-## Code Style
-
-- **ES Modules** (`import`/`export`), semicolons, `const`, arrow functions.
-- `async/await` with try/catch, JSON `{ error }` on failure.
-- ESLint configured (`eslint.config.js`).
+- Use Node.js 22.16 or later, ES modules, semicolons, and `npm test`.
+- Start the loopback-only service from `server.js`. Keep the payment contract in `docs/API.md` and add test cases for changes to money state.
+- Keep operator actions in `scripts/operator.js`. Use the mock driver and synthetic identifiers for local testing.
+- Keep credentials and generated state out of Git. Put all secret material and identifying bank responses outside logs and HTTP responses.

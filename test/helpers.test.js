@@ -1,8 +1,6 @@
+import test from "node:test";
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-
-// Set TOKEN_SECRET_KEY before importing (helpers imports from crypto via config chain)
-process.env.TOKEN_SECRET_KEY = 'a'.repeat(64);
 
 const { generateUUID, nowISO, entranceCookie, extractUserToken, normalizePhone } = await import('../src/helpers.js');
 
@@ -94,4 +92,22 @@ describe('normalizePhone', () => {
     assert.equal(normalizePhone('700 123'), '700123');
     assert.equal(normalizePhone(undefined), '');
   });
+});
+
+test('HTTP logging contains status and duration without tokens, cookies, OTP or remote bodies', async () => {
+  const { loggedFetch } = await import('../src/helpers.js');
+  const messages = [];
+  const real = console.info;
+  console.info = value => messages.push(value);
+  try {
+    await loggedFetch('https://example.test/private_URL_MARKER', {
+      headers: { Cookie: 'COOKIE_MARKER', Authorization: 'TOKEN_MARKER' },
+      body: 'OTP_MARKER'
+    }, async () => ({ status: 200, body: 'BANK_BODY_MARKER' }));
+    await assert.rejects(loggedFetch('https://example.test', {}, async () => { throw new Error('ERROR_MARKER'); }));
+  } finally {
+    console.info = real;
+  }
+  assert.deepEqual(messages.map(value => value.code), [200, 'transport_error']);
+  assert.equal(JSON.stringify(messages).includes('MARKER'), false);
 });

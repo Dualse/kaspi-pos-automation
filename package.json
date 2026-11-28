@@ -2,17 +2,17 @@
   "name": "kaspi-pos-automation",
   "version": "1.0.0",
   "type": "module",
-  "description": "Автоматизация платежей для POS-систем через Kaspi Pay API",
+  "description": "Private Kaspi QR payment gateway",
   "main": "server.js",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/tapter-dev/kaspi-pos-automation.git"
+    "url": "https://github.com/Dualse/kaspi-pos-automation.git"
   },
   "bugs": {
-    "url": "https://github.com/tapter-dev/kaspi-pos-automation/issues"
+    "url": "https://github.com/Dualse/kaspi-pos-automation/issues"
   },
-  "homepage": "https://github.com/tapter-dev/kaspi-pos-automation#readme",
+  "homepage": "https://github.com/Dualse/kaspi-pos-automation#readme",
   "keywords": [
     "kaspi",
     "kaspi-pay",
@@ -23,20 +23,17 @@
     "invoice"
   ],
   "engines": {
-    "node": ">=20.6.0"
+    "node": ">=22.16.0"
   },
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test test/**/*.test.js",
+    "start": "node --env-file-if-exists=.env server.js",
+    "test": "node --test test/*.test.js",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "regen:keypair": "node scripts/regen-keypair.js",
-    "regen:device": "node scripts/regen-device.js"
+    "operator": "node --env-file-if-exists=.env scripts/operator.js"
   },
   "dependencies": {
-    "dotenv": "^17.3.1",
-    "express": "^4.18.2",
-    "node-fetch": "^2.7.0"
+    "qrcode": "1.5.4"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

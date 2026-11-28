@@ -1,36 +1,41 @@
-import 'dotenv/config';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { tmpdir } from 'node:os';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '..');
+const identityDir = process.env.KASPI_IDENTITY_DIR ||
+  (process.env.NODE_TEST_CONTEXT ? fs.mkdtempSync(path.join(tmpdir(), 'kaspi-identity-')) : null);
+if (!identityDir) throw new Error('Missing KASPI_IDENTITY_DIR');
+fs.mkdirSync(identityDir, { recursive: true, mode: 0o700 });
 
-export const PORT = process.env.PORT || 3000;
-
-// ─── ECDSA P-256 keypair (persisted to keypair.json) ───
-
-const KEYPAIR_FILE = path.join(ROOT_DIR, 'keypair.json');
-
-let ecKeyPair;
-if (fs.existsSync(KEYPAIR_FILE)) {
-  const saved = JSON.parse(fs.readFileSync(KEYPAIR_FILE, 'utf8'));
-  ecKeyPair = {
-    privateKey: crypto.createPrivateKey({ key: Buffer.from(saved.privateKey, 'base64'), format: 'der', type: 'pkcs8' }),
-    publicKey: crypto.createPublicKey({ key: Buffer.from(saved.publicKey, 'base64'), format: 'der', type: 'spki' }),
-  };
-  console.log('Loaded ECDSA keypair from keypair.json');
-} else {
-  ecKeyPair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  const saved = {
-    privateKey: ecKeyPair.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
-    publicKey: ecKeyPair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
-  };
-  fs.writeFileSync(KEYPAIR_FILE, JSON.stringify(saved, null, 2));
-  console.log('Generated new ECDSA keypair → saved to keypair.json');
+function loadOrCreate(file, create) {
+  const target = path.join(identityDir, file);
+  if (!fs.existsSync(target)) {
+    const temp = target + '.' + crypto.randomUUID();
+    fs.writeFileSync(temp, JSON.stringify(create()), { mode: 0o600, flag: 'wx' });
+    try {
+      fs.linkSync(temp, target);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    } finally {
+      fs.unlinkSync(temp);
+    }
+  }
+  if (fs.statSync(target).mode & 0o077) throw new Error('Kaspi identity file permissions must be 0600');
+  return JSON.parse(fs.readFileSync(target, 'utf8'));
 }
 
+const savedPair = loadOrCreate('keypair.json', () => {
+  const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  return {
+    privateKey: pair.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+    publicKey: pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+  };
+});
+const ecKeyPair = {
+  privateKey: crypto.createPrivateKey({ key: Buffer.from(savedPair.privateKey, 'base64'), format: 'der', type: 'pkcs8' }),
+  publicKey: crypto.createPublicKey({ key: Buffer.from(savedPair.publicKey, 'base64'), format: 'der', type: 'spki' }),
+};
 export { ecKeyPair };
 
 // Uncompressed EC public key point (base64)
@@ -42,20 +47,11 @@ const pkTagHash = crypto.createHash('md5').update(pkB64).digest('hex');
 
 // ─── Device identity (persisted to device.json) ───
 
-const DEVICE_FILE = path.join(ROOT_DIR, 'device.json');
-
-let deviceId, installId, pinHash;
-if (fs.existsSync(DEVICE_FILE)) {
-  const saved = JSON.parse(fs.readFileSync(DEVICE_FILE, 'utf8'));
-  ({ deviceId, installId, pinHash } = saved);
-  console.log('Loaded device identity from device.json');
-} else {
-  deviceId = crypto.randomUUID().toUpperCase();
-  installId = crypto.randomUUID().toUpperCase();
-  pinHash = crypto.createHash('md5').update(crypto.randomBytes(16)).digest('hex');
-  fs.writeFileSync(DEVICE_FILE, JSON.stringify({ deviceId, installId, pinHash }, null, 2));
-  console.log('Generated new device identity → saved to device.json');
-}
+const { deviceId, installId, pinHash } = loadOrCreate('device.json', () => ({
+  deviceId: crypto.randomUUID().toUpperCase(),
+  installId: crypto.randomUUID().toUpperCase(),
+  pinHash: crypto.createHash('md5').update(crypto.randomBytes(16)).digest('hex'),
+}));
 
 export const DEVICE = {
   deviceId,
@@ -65,10 +61,6 @@ export const DEVICE = {
   pinHash,
   x509: x509B64,
 };
-
-console.log('  pk:', DEVICE.pk);
-console.log('  x509:', DEVICE.x509);
-console.log('  pkTag:', DEVICE.pkTag);
 
 // ─── Kaspi Base URLs ───
 
@@ -111,5 +103,3 @@ export const ENTRANCE_HEADERS_BASE = {
   'Sec-Fetch-Dest': 'empty',
   'User-Agent': UA_BROWSER,
 };
-
-export { ROOT_DIR };

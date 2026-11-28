@@ -18,3 +18,7 @@ tracked-payments.json
 webhook-retries.json
 logs/
 last-session.json
+var/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

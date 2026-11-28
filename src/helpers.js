@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import fetch from 'node-fetch';
 import { DEVICE, APP, UA_NATIVE } from './config.js';
 import { computeTokenSnMac, computeXSign } from './crypto.js';
 
@@ -43,7 +42,7 @@ export const entranceCookie = (extraUserToken) => {
 // ─── Extract user_token from set-cookie ───
 
 export const extractUserToken = (resp) => {
-  const raw = resp.headers.raw()['set-cookie'] || [];
+  const raw = resp.headers.getSetCookie?.() ?? resp.headers.raw?.()['set-cookie'] ?? [];
   for (const c of raw) {
     const m = c.match(/user_token=([^;]+)/);
     if (m) return m[1];
@@ -51,35 +50,17 @@ export const extractUserToken = (resp) => {
   return null;
 };
 
-// ─── Logged fetch wrapper ───
-
-export const loggedFetch = async (url, options = {}) => {
-  const method = (options.method || 'GET').toUpperCase();
-  console.log(`\n>>> ${method} ${url}`);
-  if (options.headers) console.log('>>> Headers:', JSON.stringify(options.headers, null, 2));
-  if (options.body) {
-    try {
-      console.log('>>> Body:', JSON.parse(options.body));
-    } catch {
-      console.log('>>> Body:', options.body);
-    }
-  }
-
-  const resp = await fetch(url, options);
-  const cloned = resp.clone();
-  let body;
+// Never log remote URLs, bodies, headers or exceptions containing session data.
+export const loggedFetch = async (url, options = {}, fetcher = fetch) => {
+  const started = Date.now();
+  let code = 'transport_error';
   try {
-    body = await cloned.json();
-  } catch {
-    try {
-      body = await cloned.text();
-    } catch {
-      body = '[unreadable]';
-    }
+    const response = await fetcher(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(8000) });
+    code = response.status;
+    return response;
+  } finally {
+    console.info({ code, durationMs: Date.now() - started });
   }
-  console.log(`<<< ${resp.status} ${resp.statusText}`);
-  console.log('<<< Response:', typeof body === 'object' ? JSON.stringify(body, null, 2) : body);
-  return resp;
 };
 
 // ─── Signed QR-pay headers (session passed as parameter) ───
