@@ -144,7 +144,7 @@ export function createGateway(ledger, driver, config, { now = Date.now, fetcher 
     let result;
     try {
       result = driver.requiresSession && !session ? { reason: 'cashier_unavailable' }
-        : await driver.status(claimed, session?.value);
+        : await driver.status(claimed, session?.value, { knownOperation: true });
     } catch {
       result = { reason: 'status_unavailable' };
     }

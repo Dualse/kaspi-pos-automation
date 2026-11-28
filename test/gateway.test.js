@@ -315,6 +315,11 @@ test('cashier QR responses may use Id and omit amount until settlement details a
   assert.deepEqual(await driver.status(row, session), { status: 'QrTokenCreated', verified: true });
   status = { Id: 57, Status: 'QrTokenDiscarded' };
   assert.deepEqual(await driver.status(row, session), { status: 'QrTokenDiscarded', verified: true });
+  status = { Id: 0, Status: 'QrTokenDiscarded' };
+  assert.equal((await driver.status(row, session)).reason, 'operation_unverified');
+  assert.deepEqual(await driver.status(row, session, { knownOperation: true }), { status: 'QrTokenDiscarded', verified: true });
+  status = { Id: 0, Status: 'Processed' };
+  assert.equal((await driver.status(row, session, { knownOperation: true })).reason, 'operation_unverified');
   assert.equal(detailsCalls, 0);
   status = { Id: 57, Status: 'Processed' };
   assert.deepEqual(await driver.status(row, session), { status: 'Processed', verified: true });

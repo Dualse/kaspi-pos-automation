@@ -89,12 +89,17 @@ export function bankKaspi(env = process.env, request = loggedFetch) {
         verified: true
       };
     },
-    async status(row, session) {
+    async status(row, session, { knownOperation = false } = {}) {
       const result = await call('/v02/kaspi-qr/status?qrOperationId=' + row.operation_id, session);
       if (!result.data) return result;
       const data = result.data;
-      const reportedId = operationId(data.QrOperationId ?? data.OperationId ?? data.Id);
-      if (reportedId !== row.operation_id) return { verified: false, reason: reportedId ? 'operation_mismatch' : 'operation_unverified' };
+      const echoedId = data.QrOperationId ?? data.OperationId ?? data.Id;
+      const reportedId = operationId(echoedId);
+      // Kaspi can return Id: 0 when it discards an already identified QR.
+      const discarded = knownOperation && operationId(row.operation_id) && data.Status === 'QrTokenDiscarded' && echoedId === 0;
+      if (!discarded && reportedId !== row.operation_id) {
+        return { verified: false, reason: reportedId ? 'operation_mismatch' : 'operation_unverified' };
+      }
       if (!compatibleScope(data)) return { verified: false, reason: 'payment_scope_mismatch' };
       const amount = bankAmount(data, row.amount);
       if (unpaid.has(data.Status)) return { status: data.Status, verified: true };
