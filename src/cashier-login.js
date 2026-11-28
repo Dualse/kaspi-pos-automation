@@ -1,5 +1,5 @@
 import { DEVICE, APP, UA_NATIVE, ENTRANCE_HEADERS_BASE, KASPI_ENTRANCE_URL, KASPI_MTOKEN_URL } from './config.js';
-import { createEmptySession, applyOrgContext } from './session.js';
+import { createEmptySession, applyOrgContext, cashierBinding } from './session.js';
 import { generateECDH, completeECDH, computeTokenSnMac, signDataPayload, computeXSU, computeXSign } from './crypto.js';
 import { loggedFetch, extractUserToken, entranceCookie, generateUUID, nowISO, normalizePhone } from './helpers.js';
 
@@ -10,11 +10,13 @@ export async function loginCashier(phone, readOtp, request = loggedFetch, now = 
   if (phoneNumber.length !== 10) throw new Error('invalid_phone');
   const validUntil = now() + loginLifetime;
   const session = createEmptySession();
-  const read = async (response) => {
-    if (!response.ok || now() >= validUntil) throw new Error('login_unavailable');
-    session.userToken = extractUserToken(response) ?? session.userToken;
-    const body = await response.json();
+  const read = async (response, phase) => {
     if (now() >= validUntil) throw new Error('login_expired');
+    if (!response.ok) throw new Error('login_' + phase + '_http_error');
+    session.userToken = extractUserToken(response) ?? session.userToken;
+    const body = await response.json().catch(() => null);
+    if (now() >= validUntil) throw new Error('login_expired');
+    if (!body || typeof body !== 'object') throw new Error('login_' + phase + '_invalid_response');
     return body;
   };
   const init = await request(`${KASPI_ENTRANCE_URL}/api/v1/entrance/step`, {
@@ -45,7 +47,7 @@ export async function loginCashier(phone, readOtp, request = loggedFetch, now = 
     }),
   });
 
-  const first = await read(init);
+  const first = await read(init, 'init');
   session.processId = first.meta?.pId;
   if (!session.processId) throw new Error('login_init_rejected');
 
@@ -63,7 +65,7 @@ export async function loginCashier(phone, readOtp, request = loggedFetch, now = 
     }),
   });
 
-  const second = await read(sms);
+  const second = await read(sms, 'sms');
   if (second.view?.code !== 'EnterOtp') throw new Error('login_sms_rejected');
   for (let attempt = 0; attempt < 3; attempt++) {
     const otp = await readOtp(Math.max(0, validUntil - now()));
@@ -83,7 +85,7 @@ export async function loginCashier(phone, readOtp, request = loggedFetch, now = 
       }),
     });
 
-    const third = await read(verify);
+    const third = await read(verify, 'otp');
     if (third.data?.type === 'kpDeviceRegistration' || third.view?.code === 'KPMobileCall') {
       return doFinish(session, request, read);
     }
@@ -135,12 +137,17 @@ async function doFinish(session, request, read) {
     body: finishBody,
   });
 
-  const body = await read(resp);
+  const body = await read(resp, 'finish');
 
   if (body.success && body.data?.tokenSN) {
     session.tokenSN = body.data.tokenSN;
 
-    const rawSecret = completeECDH(body.data.x509);
+    let rawSecret;
+    try {
+      rawSecret = completeECDH(body.data.x509);
+    } catch {
+      throw new Error('login_key_exchange_invalid');
+    }
 
     // Fetch org context
     const orgUrl = `${KASPI_MTOKEN_URL}/v08/organizations/org-context-otp`;
@@ -196,11 +203,13 @@ async function doFinish(session, request, read) {
       body: orgPayload,
     });
 
-    const orgBody = await read(orgResp);
-
-    if (orgBody.Data?.Current?.ProfileId) {
-      applyOrgContext(session, orgBody.Data);
+    const orgBody = await read(orgResp, 'organization');
+    if ((orgBody.StatusCode != null && orgBody.StatusCode !== 0) ||
+        !orgBody.Data?.Current || typeof orgBody.Data.Current !== 'object') {
+      throw new Error('login_organization_unavailable');
     }
+    applyOrgContext(session, orgBody.Data);
+    cashierBinding(session);
 
     return { tokenSN: session.tokenSN, secret: rawSecret.toString('base64'), orgName: session.orgName,
       profileId: session.profileId, organizationId: session.organizationId,

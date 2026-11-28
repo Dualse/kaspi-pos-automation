@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { loadGatewayConfig, safeId, uuid } from '../src/gateway-config.js';
 import { openLedger } from '../src/gateway-store.js';
 import { operationId } from '../src/payment-gateway.js';
+import { cashierBinding } from '../src/session.js';
 
 process.umask(0o077);
 
@@ -41,14 +42,14 @@ async function login(ledger, enroll = false) {
     const phone = await prompt('Телефон кассира: ', 60_000);
     const value = await loginCashier(phone, ttl => prompt('SMS-код: ', ttl));
     const settings = enroll ? {
-      KASPI_PROFILE_ID: String(value.profileId), KASPI_ORGANIZATION_ID: String(value.organizationId),
-      KASPI_EMPLOYEE_ID: String(value.empId), KASPI_POS_LATITUDE: latitude, KASPI_POS_LONGITUDE: longitude
+      ...cashierBinding(value), KASPI_POS_LATITUDE: latitude, KASPI_POS_LONGITUDE: longitude
     } : {};
     const driver = configuredDriver ?? bankKaspi({ ...process.env, ...settings });
     if (!driver.matchesCashier(value)) throw new Error('cashier_mismatch');
     if (binding) {
-      const orgName = value.orgName?.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 120) || 'касса не идентифицирована';
-      if (!value.orgName || await prompt('Организация Kaspi Pay «' + orgName + '». Введите ДА для продолжения: ', 60_000) !== 'ДА') {
+      const orgName = typeof value.orgName === 'string' && value.orgName.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 120);
+      if (!orgName) throw new Error('cashier_organization_name_missing');
+      if (await prompt('Организация Kaspi Pay «' + orgName + '». Введите ДА для продолжения: ', 60_000) !== 'ДА') {
         throw new Error('pilot_organization_not_confirmed');
       }
       writeFileSync(binding, Object.entries(settings).map(([key, entry]) => key + '=' + entry + '\n').join(''), { flag: 'wx', mode: 0o600 });

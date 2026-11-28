@@ -210,6 +210,19 @@ test('live adapter requires the bank operation, exact amount and currency in the
   assert.equal(requests, 9);
 });
 
+test('live cashier settings accept text IDs while keeping profile and organization checks', async () => {
+  const { bankKaspi } = await import('../src/bank-kaspi.js');
+  const driver = bankKaspi({
+    KASPI_PROFILE_ID: 'P18', KASPI_ORGANIZATION_ID: 'ORG22', KASPI_EMPLOYEE_ID: '',
+    KASPI_POS_LATITUDE: '51.176791', KASPI_POS_LONGITUDE: '71.425677'
+  });
+  const session = { profileId: 'P18', organizationId: 'ORG22', empId: null, isCashier: true };
+  assert.equal(driver.matchesCashier(session), true);
+  assert.equal(driver.matchesCashier({ ...session, organizationId: 'ORG23' }), false);
+  assert.equal(driver.matchesCashier({ ...session, profileId: 'P19' }), false);
+  assert.equal(driver.matchesCashier({ ...session, isCashier: false }), false);
+});
+
 test('an unexpected QR hostname holds the operation without publishing a link', async t => {
   const ledger = openLedger({ ...config, dbPath: ':memory:' });
   t.after(() => ledger.close());

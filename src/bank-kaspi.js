@@ -1,23 +1,26 @@
 import { KASPI_QRPAY_URL } from './config.js';
 import { loggedFetch, signedQrPayHeaders } from './helpers.js';
 import { amountMatches, operationId } from './payment-gateway.js';
+import { cashierId } from './session.js';
 
 export function bankKaspi(env = process.env, request = loggedFetch) {
   const { KASPI_PROFILE_ID: profile, KASPI_ORGANIZATION_ID: organization, KASPI_EMPLOYEE_ID: employee,
     KASPI_POS_LATITUDE, KASPI_POS_LONGITUDE, KASPI_QR_TIME_OFFSET: timeOffset } = env;
   const latitude = Number(KASPI_POS_LATITUDE);
   const longitude = Number(KASPI_POS_LONGITUDE);
-  if (![profile, organization, employee].every(value => operationId(value)) ||
-      !KASPI_POS_LATITUDE?.trim() || !KASPI_POS_LONGITUDE?.trim() ||
+  if (!cashierId(profile) || !cashierId(organization) || employee && !cashierId(employee)) {
+    throw new Error('cashier_binding_invalid');
+  }
+  if (!KASPI_POS_LATITUDE?.trim() || !KASPI_POS_LONGITUDE?.trim() ||
       !Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
       !Number.isFinite(longitude) || Math.abs(longitude) > 180 ||
       timeOffset && !/^[+-](?:0\d|1[0-4]):[0-5]\d$/.test(timeOffset)) {
-    throw new Error('Invalid Kaspi cashier configuration');
+    throw new Error('cashier_location_invalid');
   }
 
   function matchesCashier(session) {
-    return session?.isCashier === true && String(session.profileId) === profile &&
-      String(session.organizationId) === organization && String(session.empId) === employee;
+    return session?.isCashier === true && cashierId(session.profileId) === profile &&
+      cashierId(session.organizationId) === organization && (!employee || cashierId(session.empId) === employee);
   }
 
   function expiryMillis(value) {
@@ -45,9 +48,9 @@ export function bankKaspi(env = process.env, request = loggedFetch) {
   }
 
   function compatibleScope(data) {
-    return (data.ProfileId == null || String(data.ProfileId) === profile) &&
-      (data.OrganizationId == null || String(data.OrganizationId) === organization) &&
-      (data.EmpId == null || String(data.EmpId) === employee) && data.IsSandbox !== true &&
+    return (data.ProfileId == null || cashierId(data.ProfileId) === profile) &&
+      (data.OrganizationId == null || cashierId(data.OrganizationId) === organization) &&
+      (!employee || data.EmpId == null || cashierId(data.EmpId) === employee) && data.IsSandbox !== true &&
       (data.Currency == null || data.Currency === 'KZT');
   }
 

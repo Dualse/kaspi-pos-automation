@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createEmptySession, sessionFields, applyOrgContext } from '../src/session.js';
+import { createEmptySession, sessionFields, applyOrgContext, cashierBinding } from '../src/session.js';
 
 describe('createEmptySession', () => {
   it('should return an object with all fields set to null', () => {
@@ -64,5 +64,25 @@ describe('applyOrgContext', () => {
     session.profileId = 99;
     applyOrgContext(session, { Current: {} });
     assert.equal(session.profileId, 99);
+  });
+});
+
+describe('cashierBinding', () => {
+  it('preserves bank IDs containing letters and supports an authorized profile without an employee ID', () => {
+    const session = createEmptySession();
+    applyOrgContext(session, { Current: { ProfileId: 42, OrganizationId: 'ORG1', EmpId: 'E1', IsCashier: true } });
+    assert.deepEqual(cashierBinding(session), {
+      KASPI_PROFILE_ID: '42', KASPI_ORGANIZATION_ID: 'ORG1', KASPI_EMPLOYEE_ID: 'E1'
+    });
+    assert.deepEqual(cashierBinding({ ...session, empId: null }), {
+      KASPI_PROFILE_ID: '42', KASPI_ORGANIZATION_ID: 'ORG1', KASPI_EMPLOYEE_ID: ''
+    });
+  });
+
+  it('keeps the bank role and organization mandatory', () => {
+    assert.throws(() => cashierBinding({ profileId: 42, organizationId: 'ORG1', isCashier: false }), /cashier_role_required/);
+    assert.throws(() => cashierBinding({ profileId: 42, isCashier: true }), /cashier_organization_missing/);
+    assert.throws(() => cashierBinding({ profileId: 42, organizationId: 'ORG1', empId: 'unexpected\ntext', isCashier: true }),
+      /cashier_employee_id_invalid/);
   });
 });

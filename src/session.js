@@ -24,6 +24,26 @@ export const createEmptySession = () => Object.fromEntries(SESSION_FIELDS.map((k
 
 export const sessionFields = () => [...SESSION_FIELDS];
 
+export function cashierId(value) {
+  if (Number.isSafeInteger(value) && value > 0) return String(value);
+  return typeof value === 'string' && /^(?!0+$)[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value) ? value : null;
+}
+
+export function cashierBinding(session) {
+  const profile = cashierId(session.profileId);
+  const organization = cashierId(session.organizationId);
+  if (!profile) throw new Error('cashier_profile_missing');
+  if (!organization) throw new Error('cashier_organization_missing');
+  if (session.isCashier !== true) throw new Error('cashier_role_required');
+  const employee = cashierId(session.empId);
+  if (session.empId && session.empId !== '0' && !employee) throw new Error('cashier_employee_id_invalid');
+  return {
+    KASPI_PROFILE_ID: profile,
+    KASPI_ORGANIZATION_ID: organization,
+    KASPI_EMPLOYEE_ID: employee ?? ''
+  };
+}
+
 export const applyOrgContext = (session, data) => {
   const cur = data.Current || {};
   session.profileId = cur.ProfileId || session.profileId;
