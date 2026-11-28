@@ -11,6 +11,7 @@ export function loadGatewayConfig(env = process.env) {
   } = env;
   const port = Number(env.GATEWAY_PORT || 4180);
   const pilot = env.GATEWAY_PILOT_ONLY === '1';
+  const pilotZeroQr = env.GATEWAY_PILOT_ALLOW_ZERO_QR;
   const callback = new URL(webhookUrl || 'http://localhost');
   if (!(mode === 'mock' && environment === 'sandbox' || mode === 'kaspi' && environment === 'live') ||
       !safeId.test(cashier ?? '') || !dbPath ||
@@ -20,6 +21,7 @@ export function loadGatewayConfig(env = process.env) {
       callback.pathname !== '/pay/kaspi/events' || callback.username || callback.password || callback.search || callback.hash ||
       !Number.isInteger(port) || port < 1 || port > 65535 ||
       (env.GATEWAY_PILOT_ONLY && !['0', '1'].includes(env.GATEWAY_PILOT_ONLY)) ||
+      (pilotZeroQr && !['0', '1'].includes(pilotZeroQr)) || (pilotZeroQr === '1' && !pilot) ||
       pilot && (mode !== 'kaspi' || !env.KASPI_IDENTITY_DIR?.startsWith('/'))) throw new Error('Invalid gateway configuration');
   const webhookKeys = { [keyId]: webhookSecret };
   if (env.GATEWAY_PREVIOUS_WEBHOOK_KEY_ID || env.GATEWAY_PREVIOUS_WEBHOOK_SECRET) {

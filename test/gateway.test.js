@@ -328,3 +328,32 @@ test('cashier QR responses may use Id and omit amount until settlement details a
   details = { Id: 57, Amount: 200 };
   assert.equal((await driver.status(row, session)).reason, 'currency_unverified');
 });
+
+test('isolated 200 KZT QR probe logs safe fields and still rejects zero settlement', async () => {
+  const { bankKaspi } = await import('../src/bank-kaspi.js');
+  const options = {
+    KASPI_PROFILE_ID: '18', KASPI_ORGANIZATION_ID: '22',
+    KASPI_POS_LATITUDE: '43', KASPI_POS_LONGITUDE: '76',
+    GATEWAY_PILOT_ONLY: '1', GATEWAY_PILOT_ALLOW_ZERO_QR: '1'
+  };
+  const session = { tokenSN: 'PRIVATE_TOKEN_MARKER', secret: Buffer.from('s').toString('base64'),
+    isCashier: true, profileId: 18, organizationId: 22 };
+  const checkout = { QrOperationId: 57, Amount: 0, QrToken: 'https://qr.kaspi.kz/PRIVATE_QR_MARKER',
+    ExpireDate: '2026-12-01T12:00:00+05:00', StatusDesc: 'PRIVATE_DESCRIPTION_MARKER' };
+  let reply = checkout;
+  const log = [];
+  const request = async () => Response.json({ StatusCode: 0, Data: reply });
+  const driver = bankKaspi(options, request, line => log.push(line));
+  const row = { id: 'synthetic', operation_id: '57', amount: 200 };
+  assert.equal((await driver.create(row, session)).verified, true);
+  assert.equal((await driver.create({ ...row, amount: 201 }, session)).reason, 'amount_zero');
+  assert.equal((await bankKaspi({ ...options, GATEWAY_PILOT_ONLY: '0' }, request).create(row, session)).reason, 'amount_zero');
+  reply = { ...checkout, PaymentAmount: 201 };
+  assert.equal((await driver.create(row, session)).reason, 'amount_zero');
+  reply = { Id: 57, Amount: 0, Status: 'Wait' };
+  assert.equal((await driver.status(row, session)).verified, true);
+  reply = { ...reply, Status: 'Processed' };
+  assert.deepEqual(await driver.status(row, session), { verified: false, reason: 'amount_zero' });
+  assert.ok(log.some(line => line.phase === 'create' && line.amount === 0 && line.requestedAmount === 200));
+  assert.equal(JSON.stringify(log).includes('PRIVATE_'), false);
+});

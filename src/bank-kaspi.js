@@ -15,17 +15,19 @@ function bankAmount(data, expected) {
   const parsed = Boolean(text) || typeof value === 'number' && Number.isFinite(value);
   return {
     value,
+    normalized: parsed && Number.isFinite(Number(normalized)) ? Number(normalized) : null,
     matches: parsed && amountMatches(normalized, expected),
     kzt: data.Currency === 'KZT' || Boolean(text?.[4]),
     failure: !parsed ? 'amount_format_unverified' : amountMatches(normalized, 0) ? 'amount_zero' : 'amount_mismatch'
   };
 }
 
-export function bankKaspi(env = process.env, request = loggedFetch) {
+export function bankKaspi(env = process.env, request = loggedFetch, log = console.info) {
   const { KASPI_PROFILE_ID: profile, KASPI_ORGANIZATION_ID: organization, KASPI_EMPLOYEE_ID: employee,
     KASPI_POS_LATITUDE, KASPI_POS_LONGITUDE, KASPI_QR_TIME_OFFSET: timeOffset } = env;
   const latitude = Number(KASPI_POS_LATITUDE);
   const longitude = Number(KASPI_POS_LONGITUDE);
+  const pilotZeroQr = env.GATEWAY_PILOT_ONLY === '1' && env.GATEWAY_PILOT_ALLOW_ZERO_QR === '1';
   if (!cashierId(profile) || !cashierId(organization) || employee && !cashierId(employee)) {
     throw new Error('cashier_binding_invalid');
   }
@@ -72,6 +74,26 @@ export function bankKaspi(env = process.env, request = loggedFetch) {
       (data.Currency == null || data.Currency === 'KZT');
   }
 
+  function pilotAllowsZero(row, data, amount) {
+    if (!pilotZeroQr || row.amount !== 200 || amount.failure !== 'amount_zero') return false;
+    const alternate = bankAmount({ PaymentAmount: data.PaymentAmount }, row.amount);
+    return alternate.value == null || alternate.matches || alternate.failure === 'amount_zero';
+  }
+
+  function logPilot(phase, row, data) {
+    if (!pilotZeroQr) return;
+    const status = data.Status;
+    log({
+      event: 'kaspi_pilot_response', phase, attemptId: row.id,
+      operationId: operationId(data.QrOperationId ?? data.OperationId ?? data.Id),
+      requestedAmount: row.amount,
+      amount: bankAmount({ Amount: data.Amount }, row.amount).normalized,
+      paymentAmount: bankAmount({ PaymentAmount: data.PaymentAmount }, row.amount).normalized,
+      currency: bankAmount(data, row.amount).kzt ? 'KZT' : data.Currency == null ? null : 'other',
+      status: waiting.has(status) || unpaid.has(status) || status === 'Processed' ? status : status ? 'unknown' : null
+    });
+  }
+
   return {
     requiresSession: true,
     matchesCashier,
@@ -80,10 +102,13 @@ export function bankKaspi(env = process.env, request = loggedFetch) {
         { PaymentAmount: row.amount, DeviceInterface: 'Pos', Latitude: latitude, Longitude: longitude });
       if (!result.data) return result;
       const data = result.data;
+      logPilot('create', row, data);
       const amount = bankAmount(data, row.amount);
       const expiry = expiryMillis(data.ExpireDate);
       if (!compatibleScope(data)) return { operation: data.QrOperationId, expiry, reason: 'payment_scope_mismatch' };
-      if (amount.value != null && !amount.matches) return { operation: data.QrOperationId, expiry, reason: amount.failure };
+      if (amount.value != null && !amount.matches && !pilotAllowsZero(row, data, amount)) {
+        return { operation: data.QrOperationId, expiry, reason: amount.failure };
+      }
       return {
         operation: data.QrOperationId, link: data.QrToken, expiry,
         verified: true
@@ -93,6 +118,7 @@ export function bankKaspi(env = process.env, request = loggedFetch) {
       const result = await call('/v02/kaspi-qr/status?qrOperationId=' + row.operation_id, session);
       if (!result.data) return result;
       const data = result.data;
+      logPilot('status', row, data);
       const echoedId = data.QrOperationId ?? data.OperationId ?? data.Id;
       const reportedId = operationId(echoedId);
       // Kaspi can return Id: 0 when it discards an already identified QR.
@@ -103,7 +129,9 @@ export function bankKaspi(env = process.env, request = loggedFetch) {
       if (!compatibleScope(data)) return { verified: false, reason: 'payment_scope_mismatch' };
       const amount = bankAmount(data, row.amount);
       if (unpaid.has(data.Status)) return { status: data.Status, verified: true };
-      if (amount.value != null && !amount.matches) return { verified: false, reason: amount.failure };
+      if (amount.value != null && !amount.matches && !(waiting.has(data.Status) && pilotAllowsZero(row, data, amount))) {
+        return { verified: false, reason: amount.failure };
+      }
       if (waiting.has(data.Status)) return { status: data.Status, verified: true };
       if (data.Status !== 'Processed') return { verified: false, reason: 'unverified_status' };
       if (amount.matches && amount.kzt) return { status: data.Status, verified: true };
@@ -112,6 +140,7 @@ export function bankKaspi(env = process.env, request = loggedFetch) {
       if (!Number.isSafeInteger(id) || String(id) !== row.operation_id) return { verified: false, reason: 'details_unavailable' };
       const detail = await call('/v01/kaspi-qr/operations/details', session, { Id: id, OperationMethod: 0 });
       if (!detail.data) return { verified: false, reason: detail.reason === 'session_expired' ? detail.reason : 'details_unavailable' };
+      logPilot('details', row, detail.data);
       const detailId = detail.data.QrOperationId ?? detail.data.OperationId ?? detail.data.Id;
       if (detailId != null && operationId(detailId) !== row.operation_id) return { verified: false, reason: 'operation_mismatch' };
       if (!compatibleScope(detail.data)) return { verified: false, reason: 'payment_scope_mismatch' };
