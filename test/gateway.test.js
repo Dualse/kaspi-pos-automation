@@ -224,3 +224,24 @@ test('an unexpected QR hostname holds the operation without publishing a link', 
   assert.equal(attempt.checkout_url, null);
   assert.equal(attempt.qr_url, null);
 });
+
+test('the live pilot permits one 200 KZT attempt and never creates a second after closure', async t => {
+  const settings = { ...config, environment: 'live', dbPath: ':memory:', pilot: true };
+  const ledger = openLedger(settings);
+  t.after(() => ledger.close());
+  let time = 5000;
+  const mock = mockKaspi(ledger, () => time);
+  const gateway = createGateway(ledger, mock, settings, { now: () => time, log: () => {} });
+  const firstId = randomUUID();
+  const request = { ...input, environment: 'live', amount: 200 };
+  await assert.rejects(gateway.create(firstId, { ...request, amount: 150 }), { status: 409, message: 'pilot_limit' });
+  const first = await gateway.create(firstId, request);
+  assert.equal(first.state, 'pending');
+  assert.equal((await gateway.create(firstId, request)).operation_id, first.operation_id);
+  await assert.rejects(gateway.create(randomUUID(), { ...request, orderId: randomUUID() }), { status: 409, message: 'pilot_limit' });
+  ledger.run("UPDATE mock_operations SET status = 'Expired'");
+  time += 5001;
+  assert.equal((await gateway.reconcile(gateway.attempt(firstId))).state, 'closed');
+  await assert.rejects(gateway.create(randomUUID(), request), { status: 409, message: 'pilot_limit' });
+  assert.equal(ledger.get('SELECT count(*) AS count FROM mock_operations').count, 1);
+});

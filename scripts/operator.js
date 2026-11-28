@@ -1,16 +1,21 @@
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { loadGatewayConfig, safeId, uuid } from '../src/gateway-config.js';
 import { openLedger } from '../src/gateway-store.js';
 import { operationId } from '../src/payment-gateway.js';
 
 process.umask(0o077);
 
-async function login(ledger) {
+async function login(ledger, enroll = false) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('terminal_required');
+  const binding = enroll ? join(process.env.KASPI_IDENTITY_DIR, 'pilot-cashier.env') : null;
+  if (binding && existsSync(binding)) throw new Error('pilot_cashier_already_bound');
   if (!ledger.claimLogin()) throw new Error('login_rate_limited');
   const { loginCashier } = await import('../src/cashier-login.js');
-  const driver = (await import('../src/bank-kaspi.js')).bankKaspi();
+  const { bankKaspi } = await import('../src/bank-kaspi.js');
+  const configuredDriver = enroll ? null : bankKaspi();
   const masked = new Writable({ write(_chunk, _encoding, next) { next(); } });
   const terminal = createInterface({ input: process.stdin, output: masked, terminal: true, historySize: 0 });
   const cancelled = new AbortController();
@@ -24,9 +29,30 @@ async function login(ledger) {
     }
   };
   try {
+    let latitude;
+    let longitude;
+    if (enroll) {
+      latitude = await prompt('Широта точки продаж: ', 60_000);
+      longitude = await prompt('Долгота точки продаж: ', 60_000);
+      const decimal = /^-?\d{1,3}(?:\.\d{1,9})?$/;
+      if (!decimal.test(latitude) || !decimal.test(longitude) || Math.abs(Number(latitude)) > 90 ||
+          Math.abs(Number(longitude)) > 180) throw new Error('invalid_sales_point_coordinates');
+    }
     const phone = await prompt('Телефон кассира: ', 60_000);
     const value = await loginCashier(phone, ttl => prompt('SMS-код: ', ttl));
+    const settings = enroll ? {
+      KASPI_PROFILE_ID: String(value.profileId), KASPI_ORGANIZATION_ID: String(value.organizationId),
+      KASPI_EMPLOYEE_ID: String(value.empId), KASPI_POS_LATITUDE: latitude, KASPI_POS_LONGITUDE: longitude
+    } : {};
+    const driver = configuredDriver ?? bankKaspi({ ...process.env, ...settings });
     if (!driver.matchesCashier(value)) throw new Error('cashier_mismatch');
+    if (binding) {
+      const orgName = value.orgName?.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 120) || 'касса не идентифицирована';
+      if (!value.orgName || await prompt('Организация Kaspi Pay «' + orgName + '». Введите ДА для продолжения: ', 60_000) !== 'ДА') {
+        throw new Error('pilot_organization_not_confirmed');
+      }
+      writeFileSync(binding, Object.entries(settings).map(([key, entry]) => key + '=' + entry + '\n').join(''), { flag: 'wx', mode: 0o600 });
+    }
     ledger.setSession(value);
     console.info('session_active');
   } finally {
@@ -38,6 +64,9 @@ async function execute(ledger, config) {
   const [command, id, value, evidence] = process.argv.slice(2);
   const scope = [config.environment, config.cashier];
   switch (command) {
+    case 'enroll':
+      if (!config.pilot) throw new Error('pilot_mode_required');
+      return login(ledger, true);
     case 'login':
       if (config.mode !== 'kaspi') throw new Error('live_mode_required');
       return login(ledger);
@@ -97,7 +126,7 @@ async function execute(ledger, config) {
       console.info('mock_status_set');
       break;
     default:
-      throw new Error('expected_login_revoke_review_attach_requeue_or_mock-status');
+      throw new Error('expected_enroll_login_revoke_review_attach_requeue_or_mock-status');
   }
 }
 

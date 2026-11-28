@@ -202,7 +202,7 @@ async function doFinish(session, request, read) {
       applyOrgContext(session, orgBody.Data);
     }
 
-    return { tokenSN: session.tokenSN, secret: rawSecret.toString('base64'),
+    return { tokenSN: session.tokenSN, secret: rawSecret.toString('base64'), orgName: session.orgName,
       profileId: session.profileId, organizationId: session.organizationId,
       empId: session.empId, isCashier: session.isCashier };
   }

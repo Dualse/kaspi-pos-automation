@@ -69,9 +69,12 @@ export function bankKaspi(env = process.env, request = loggedFetch) {
       if (!result.data) return result;
       const data = result.data;
       const reportedId = operationId(data.QrOperationId ?? data.OperationId);
-      const identity = reportedId === row.operation_id && compatibleScope(data);
       const waiting = ['QrTokenCreated', 'QrTokenScanned', 'Wait'].includes(data.Status);
-      return { status: data.Status, verified: identity && (waiting || amountMatches(data.Amount, row.amount) && data.Currency === 'KZT') };
+      if (reportedId !== row.operation_id) return { verified: false, reason: reportedId ? 'operation_mismatch' : 'operation_unverified' };
+      if (!compatibleScope(data)) return { verified: false, reason: 'payment_scope_mismatch' };
+      if (!waiting && !amountMatches(data.Amount, row.amount)) return { verified: false, reason: 'amount_unverified' };
+      if (!waiting && data.Currency !== 'KZT') return { verified: false, reason: 'currency_unverified' };
+      return { status: data.Status, verified: true };
     }
   };
 }

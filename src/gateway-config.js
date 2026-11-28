@@ -10,6 +10,7 @@ export function loadGatewayConfig(env = process.env) {
     GATEWAY_WEBHOOK_KEY_ID: keyId = 'v1'
   } = env;
   const port = Number(env.GATEWAY_PORT || 4180);
+  const pilot = env.GATEWAY_PILOT_ONLY === '1';
   const callback = new URL(webhookUrl || 'http://localhost');
   if (!(mode === 'mock' && environment === 'sandbox' || mode === 'kaspi' && environment === 'live') ||
       !safeId.test(cashier ?? '') || !dbPath ||
@@ -17,7 +18,9 @@ export function loadGatewayConfig(env = process.env) {
       new Set([token, sessionKey, webhookSecret]).size !== 3 || !safeId.test(keyId) ||
       callback.protocol !== 'http:' || callback.hostname !== '127.0.0.1' || !callback.port ||
       callback.pathname !== '/pay/kaspi/events' || callback.username || callback.password || callback.search || callback.hash ||
-      !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid gateway configuration');
+      !Number.isInteger(port) || port < 1 || port > 65535 ||
+      (env.GATEWAY_PILOT_ONLY && !['0', '1'].includes(env.GATEWAY_PILOT_ONLY)) ||
+      pilot && (mode !== 'kaspi' || !env.KASPI_IDENTITY_DIR?.startsWith('/'))) throw new Error('Invalid gateway configuration');
   const webhookKeys = { [keyId]: webhookSecret };
   if (env.GATEWAY_PREVIOUS_WEBHOOK_KEY_ID || env.GATEWAY_PREVIOUS_WEBHOOK_SECRET) {
     const previous = env.GATEWAY_PREVIOUS_WEBHOOK_KEY_ID;
@@ -26,5 +29,5 @@ export function loadGatewayConfig(env = process.env) {
         [token, sessionKey, webhookSecret].includes(env.GATEWAY_PREVIOUS_WEBHOOK_SECRET)) throw new Error('Invalid previous webhook key');
     Object.defineProperty(webhookKeys, previous, { value: env.GATEWAY_PREVIOUS_WEBHOOK_SECRET });
   }
-  return { mode, environment, cashier, token, dbPath, sessionKey, webhookUrl: callback.href, keyId, webhookKeys, port };
+  return { mode, environment, cashier, token, dbPath, sessionKey, webhookUrl: callback.href, keyId, webhookKeys, port, pilot };
 }
