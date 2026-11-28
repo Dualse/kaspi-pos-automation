@@ -16,7 +16,7 @@ async function loginWith(reply) {
     reply
   ];
   try {
-    return await loginCashier('7000000000', async () => '1234', async () => Response.json(messages.shift()));
+    return await loginCashier('7000000000', async () => '1234', { request: async () => Response.json(messages.shift()) });
   } finally {
     assert.equal(messages.length, 0);
   }
@@ -32,4 +32,18 @@ test('HTTP 200 with no organization or no cashier role gives a specific error', 
   await assert.rejects(loginWith({ StatusCode: -1, Data: {} }), /login_organization_unavailable/);
   await assert.rejects(loginWith({ StatusCode: 0, Data: { Current: { ...organization, IsCashier: false } } }),
     /cashier_role_required/);
+});
+
+test('login only spends a slot when local input is valid and stops before the first request at the limit', async () => {
+  let claimed = 0;
+  let requested = 0;
+  const options = {
+    claimLogin() { claimed++; return false; },
+    request() { requested++; throw new Error('unexpected_request'); }
+  };
+  await assert.rejects(loginCashier('700123', () => '', options), /invalid_phone/);
+  assert.equal(claimed, 0);
+  await assert.rejects(loginCashier('7000000000', () => '', options), /login_rate_limited/);
+  assert.equal(claimed, 1);
+  assert.equal(requested, 0);
 });

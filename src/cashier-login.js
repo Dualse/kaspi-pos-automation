@@ -5,9 +5,10 @@ import { loggedFetch, extractUserToken, entranceCookie, generateUUID, nowISO, no
 
 const loginLifetime = 5 * 60_000;
 
-export async function loginCashier(phone, readOtp, request = loggedFetch, now = Date.now) {
+export async function loginCashier(phone, readOtp, { request = loggedFetch, now = Date.now, claimLogin } = {}) {
   const phoneNumber = normalizePhone(phone);
   if (phoneNumber.length !== 10) throw new Error('invalid_phone');
+  if (claimLogin && !claimLogin()) throw new Error('login_rate_limited');
   const validUntil = now() + loginLifetime;
   const session = createEmptySession();
   const read = async (response, phase) => {

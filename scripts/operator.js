@@ -9,11 +9,10 @@ import { cashierBinding } from '../src/session.js';
 
 process.umask(0o077);
 
-async function login(ledger, enroll = false) {
+async function login(ledger, { enroll = false, pilot = false } = {}) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('terminal_required');
   const binding = enroll ? join(process.env.KASPI_IDENTITY_DIR, 'pilot-cashier.env') : null;
   if (binding && existsSync(binding)) throw new Error('pilot_cashier_already_bound');
-  if (!ledger.claimLogin()) throw new Error('login_rate_limited');
   const { loginCashier } = await import('../src/cashier-login.js');
   const { bankKaspi } = await import('../src/bank-kaspi.js');
   const configuredDriver = enroll ? null : bankKaspi();
@@ -33,14 +32,15 @@ async function login(ledger, enroll = false) {
     let latitude;
     let longitude;
     if (enroll) {
-      latitude = await prompt('Широта точки продаж: ', 60_000);
-      longitude = await prompt('Долгота точки продаж: ', 60_000);
+      latitude = process.env.KASPI_POS_LATITUDE || await prompt('Широта точки продаж: ', 60_000);
+      longitude = process.env.KASPI_POS_LONGITUDE || await prompt('Долгота точки продаж: ', 60_000);
       const decimal = /^-?\d{1,3}(?:\.\d{1,9})?$/;
       if (!decimal.test(latitude) || !decimal.test(longitude) || Math.abs(Number(latitude)) > 90 ||
           Math.abs(Number(longitude)) > 180) throw new Error('invalid_sales_point_coordinates');
     }
-    const phone = await prompt('Телефон кассира: ', 60_000);
-    const value = await loginCashier(phone, ttl => prompt('SMS-код: ', ttl));
+    const presetPhone = pilot && process.env.KASPI_PILOT_PHONE?.trim();
+    const phone = presetPhone || await prompt('Телефон кассира: ', 60_000);
+    const value = await loginCashier(phone, ttl => prompt('SMS-код: ', ttl), { claimLogin: ledger.claimLogin });
     const settings = enroll ? {
       ...cashierBinding(value), KASPI_POS_LATITUDE: latitude, KASPI_POS_LONGITUDE: longitude
     } : {};
@@ -49,7 +49,8 @@ async function login(ledger, enroll = false) {
     if (binding) {
       const orgName = typeof value.orgName === 'string' && value.orgName.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 120);
       if (!orgName) throw new Error('cashier_organization_name_missing');
-      if (await prompt('Организация Kaspi Pay «' + orgName + '». Введите ДА для продолжения: ', 60_000) !== 'ДА') {
+      const confirmation = presetPhone ? 'Нажмите Enter, если это ваша организация, или Ctrl+C для отмены.' : 'Введите ДА для продолжения.';
+      if (await prompt('Организация Kaspi Pay «' + orgName + '». ' + confirmation + ' ', 60_000) !== (presetPhone ? '' : 'ДА')) {
         throw new Error('pilot_organization_not_confirmed');
       }
       writeFileSync(binding, Object.entries(settings).map(([key, entry]) => key + '=' + entry + '\n').join(''), { flag: 'wx', mode: 0o600 });
@@ -67,10 +68,10 @@ async function execute(ledger, config) {
   switch (command) {
     case 'enroll':
       if (!config.pilot) throw new Error('pilot_mode_required');
-      return login(ledger, true);
+      return login(ledger, { enroll: true, pilot: true });
     case 'login':
       if (config.mode !== 'kaspi') throw new Error('live_mode_required');
-      return login(ledger);
+      return login(ledger, { pilot: config.pilot });
     case 'revoke':
       ledger.revokeSession();
       console.info('session_revoked');
