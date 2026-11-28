@@ -242,7 +242,7 @@ test('an unexpected QR hostname holds the operation without publishing a link', 
   assert.equal(attempt.qr_url, null);
 });
 
-test('the live pilot permits one order at 200 KZT and one replacement after verified closure', async t => {
+test('the live pilot permits replacements for one 200 KZT order after verified closure', async t => {
   const settings = { ...config, environment: 'live', dbPath: ':memory:', pilot: true };
   const ledger = openLedger(settings);
   t.after(() => ledger.close());
@@ -264,7 +264,15 @@ test('the live pilot permits one order at 200 KZT and one replacement after veri
   assert.equal(replacement.state, 'pending');
   assert.notEqual(replacement.operation_id, first.operation_id);
   await assert.rejects(gateway.create(randomUUID(), request), { status: 409, message: 'pilot_limit' });
-  assert.equal(ledger.get('SELECT count(*) AS count FROM mock_operations').count, 2);
+  ledger.run("UPDATE mock_operations SET status = 'Expired' WHERE attempt_id = ?", replacement.id);
+  time += 5001;
+  assert.equal((await gateway.reconcile(gateway.attempt(replacement.id))).state, 'closed');
+  const final = await gateway.create(randomUUID(), request);
+  ledger.run("UPDATE mock_operations SET status = 'Processed' WHERE attempt_id = ?", final.id);
+  time += 5001;
+  assert.equal((await gateway.reconcile(gateway.attempt(final.id))).state, 'paid');
+  await assert.rejects(gateway.create(randomUUID(), request), { status: 409, message: 'pilot_limit' });
+  assert.equal(ledger.get('SELECT count(*) AS count FROM mock_operations').count, 3);
 });
 
 test('cashier QR responses may use Id and omit amount until settlement details are available', async () => {
@@ -294,8 +302,16 @@ test('cashier QR responses may use Id and omit amount until settlement details a
   });
   const row = { operation_id: '57', amount: 200 };
   assert.equal((await driver.create(row, session)).verified, true);
+  for (const amount of ['200,00', '200,00 тг.', '200 тенге', '   ', ' 200,00 ₸ ']) {
+    createResult = { ...checkout, Amount: amount };
+    assert.equal((await driver.create(row, session)).verified, true, amount);
+  }
+  createResult = { ...checkout, Amount: 'n/a' };
+  assert.equal((await driver.create(row, session)).reason, 'amount_format_unverified');
+  createResult = { ...checkout, Amount: '0' };
+  assert.equal((await driver.create(row, session)).reason, 'amount_zero');
   createResult = { ...checkout, Amount: 201 };
-  assert.deepEqual(await driver.create(row, session), { operation: 57, reason: 'amount_mismatch' });
+  assert.deepEqual(await driver.create(row, session), { operation: 57, expiry: Date.parse(checkout.ExpireDate), reason: 'amount_mismatch' });
   assert.deepEqual(await driver.status(row, session), { status: 'QrTokenCreated', verified: true });
   status = { Id: 57, Status: 'QrTokenDiscarded' };
   assert.deepEqual(await driver.status(row, session), { status: 'QrTokenDiscarded', verified: true });

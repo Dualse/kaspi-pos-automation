@@ -5,6 +5,9 @@ const waiting = new Set(['QrTokenCreated', 'QrTokenScanned', 'Wait']);
 const closed = new Set(['CancelledByUser', 'CancelledByExternalSource', 'QrTokenDiscarded', 'Expired', 'Rejected']);
 const qrPath = /^\/[A-Za-z0-9_-]+\/?$/;
 const payPath = /^\/pay\/[A-Za-z0-9_-]+\/?$/;
+const checkoutReviewReasons = new Set([
+  'amount_mismatch', 'amount_format_unverified', 'amount_zero', 'payment_scope_mismatch', 'invalid_create_response'
+]);
 
 export class GatewayError extends Error {
   constructor(status, code) {
@@ -83,12 +86,9 @@ export function createGateway(ledger, driver, config, { now = Date.now, fetcher 
         if (existing.order_id !== input.orderId || existing.amount !== input.amount) throw new GatewayError(409, 'attempt_conflict');
         return { row: existing, fresh: false };
       }
-      if (config.pilot) {
-        const pilot = ledger.get(`SELECT COUNT(*) AS total, MIN(order_id) AS order_id,
-          COUNT(*) FILTER (WHERE state <> 'closed' OR operation_id IS NULL) AS unsettled FROM attempts`);
-        if (input.amount !== 200 || pilot.total >= 2 || pilot.total && (pilot.order_id !== input.orderId || pilot.unsettled)) {
-          throw new GatewayError(409, 'pilot_limit');
-        }
+      if (config.pilot && (input.amount !== 200 || ledger.get(`SELECT 1 FROM attempts
+        WHERE order_id <> ? OR state <> 'closed' OR operation_id IS NULL LIMIT 1`, input.orderId))) {
+        throw new GatewayError(409, 'pilot_limit');
       }
       if (ledger.get(`SELECT 1 FROM attempts WHERE environment = ? AND order_id = ?
         AND state IN ('creating', 'pending', 'review', 'paid')`, config.environment, input.orderId)) {
@@ -163,7 +163,10 @@ export function createGateway(ledger, driver, config, { now = Date.now, fetcher 
     } else if (result.verified && waiting.has(result.status)) {
       const expired = row.expires_at !== null && row.expires_at <= now();
       state = !expired && row.checkout_url ? 'pending' : 'review';
-      reason = expired ? 'qr_expired_locally' : state === 'review' ? 'missing_qr' : null;
+      if (expired) reason = 'qr_expired_locally';
+      else if (state === 'pending') reason = null;
+      else if (checkoutReviewReasons.has(row.reason)) reason = row.reason;
+      else reason = 'missing_qr';
     }
     if (row.state === 'closed' && state !== 'paid') state = 'closed';
     const saved = update(claimed, state, reason, { sessionId: session?.id ?? row.session_id });
